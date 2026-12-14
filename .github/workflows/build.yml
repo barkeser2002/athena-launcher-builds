@@ -13,7 +13,9 @@ name: Derle
 # Elle: Actions > Derle > Run workflow (ref ve platform secilebilir).
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    # Tam 0/15/30/45 dakikalari GitHub'da en yogun anlar; zamanlanmis calismalar orada atlanabiliyor.
+    # Bu yuzden kaydirilmis dakikalar. Bu satir degisince GitHub zamanlamayi yeniden kaydeder.
+    - cron: "4,19,34,49 * * * *"
   workflow_dispatch:
     inputs:
       ref:
