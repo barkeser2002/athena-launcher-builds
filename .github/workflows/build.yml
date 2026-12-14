@@ -380,4 +380,14 @@ jobs:
           if apk["file"] not in have:
               download(f"{SITE}/download/{apk['file']}", apk["file"], apk.get("sha256"))
               upload(atag, [apk["file"]])
+          # Android Release'i "Latest" olmasin; en ust ve Latest hep bilgisayar surumu olsun
+          gh("release", "edit", atag, "-R", REPO, "--latest=false", check=False)
+          gh("release", "edit", tag, "-R", REPO, "--latest", check=False)
+
+          # Guncel APK bilgisayar surumunun Release'inde de dursun (tek sayfada tum derlemeler)
+          pc_have = assets(tag, f"ATHENA Launcher {v}", "")
+          if apk["file"] not in pc_have:
+              if not os.path.exists(apk["file"]):
+                  download(f"{SITE}/download/{apk['file']}", apk["file"], apk.get("sha256"))
+              upload(tag, [apk["file"]])
           print("Tamam: PC", v, "/ Android", av)
