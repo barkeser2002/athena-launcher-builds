@@ -30,6 +30,10 @@ on:
         description: "Siteye koy (latest.json / update.json)"
         type: boolean
         default: true
+      otomatik:
+        description: "Zamanlanmis calisma gibi davran (sunucudaki zamanlayici kullanir: her surum bir kez denenir)"
+        type: boolean
+        default: false
 
 # Varsayilan: hicbir yazma izni yok. Yalniz release isi yazabilir.
 permissions: {}
@@ -68,7 +72,8 @@ jobs:
         id: plan
         env:
           WANT: ${{ inputs.platforms }}
-          EVENT: ${{ github.event_name }}
+          # Sunucudaki zamanlayici workflow_dispatch + otomatik=true ile gelir; GitHub cron'u ile ayni kurallar
+          EVENT: ${{ inputs.otomatik && 'schedule' || github.event_name }}
           DEPLOY_SET: ${{ secrets.DEPLOY_SSH_KEY != '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
