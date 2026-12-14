@@ -353,6 +353,25 @@ jobs:
                       new.append(sig)
           upload(tag, new)
 
+          # Eski surumler: v<surum> Release'inde Windows kurulum dosyasi yoksa ve sitede hala duruyorsa ekle
+          rels = json.loads(gh("api", f"repos/{REPO}/releases?per_page=50").stdout)
+          for rel in rels:
+              t = rel["tag_name"]
+              if not t.startswith("v") or t == tag:
+                  continue
+              rv = t[1:]
+              names = {a["name"] for a in rel.get("assets", [])}
+              add = []
+              for name in (f"ATHENA-Launcher-Setup-{rv}.exe", f"ATHENA-Launcher-Setup-{rv}.exe.sig"):
+                  if name in names:
+                      continue
+                  try:
+                      download(f"{SITE}/download/{name}", name); add.append(name)
+                  except Exception as e:
+                      print(t, name, "sitede yok:", e)
+              if len(add) == 2:
+                  upload(t, add)
+
           # Android: APK siteden (resmi imzali hali)
           apk = json.loads(get(f"{SITE}/download/android.json"))
           av = apk["version"]
