@@ -1,5 +1,8 @@
 # athena-launcher-builds
 
-ATHENA Launcher'ın macOS ve Linux kurulum dosyaları. Kaynak kod burada değil.
+ATHENA Launcher'ın Windows, macOS ve Linux kurulum dosyaları burada derlenir. Kaynak kod burada değil.
 
 İndirme sayfası: https://launcher.athenastudios.com.tr
+
+Yeni sürüm otomatik çıkar: launcher'ın sürümü yükseltilip ana dala alındığında en geç 15 dakika içinde
+derlenir, buraya Release olarak eklenir ve indirme sayfasına konur.
