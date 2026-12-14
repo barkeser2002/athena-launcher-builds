@@ -77,9 +77,9 @@ jobs:
           if [ "$EVENT" = schedule ]; then
             # Siteye koyamayacaksak otomatik derleme yapma
             [ "$DEPLOY_SET" = true ] || skip="DEPLOY_* secret'lari yok"
-            # Her surum otomatik olarak bir kez denenir; Release varsa (basarili ya da yarim) tekrar derleme.
-            # Yarim kalan surum icin elle Run workflow.
-            if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$v" >/dev/null 2>&1; then skip="v$v zaten denendi"; fi
+            # Her surum otomatik olarak bir kez denenir: Release'te derleme-<surum>.txt kaydi varsa tekrar derleme.
+            # (Kayit yalniz bu iş akışının derlemesiyle yazilir; aynalanan site dosyalari saymaz.) Yarim kalan surum icin elle Run workflow.
+            if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$v" --jq '.assets[].name' 2>/dev/null | grep -qx "derleme-$v.txt"; then skip="v$v zaten denendi"; fi
           fi
           if [ -n "$skip" ]; then
             echo "Atlandi: $skip"
@@ -201,11 +201,17 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: out
-      - name: Dosya var mi
-        id: any
-        run: echo "ok=$([ -n "$(ls out 2>/dev/null)" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-      - if: steps.any.outputs.ok == 'true'
-        uses: softprops/action-gh-release@v2
+      - name: Derleme kaydi
+        env:
+          MATRIX: ${{ needs.check.outputs.matrix }}
+          SHA: ${{ needs.check.outputs.sha }}
+          V: ${{ needs.check.outputs.version }}
+          RESULT: ${{ needs.build.result }}
+        run: |
+          mkdir -p out
+          plats=$(echo "$MATRIX" | python3 -c 'import json,sys;print(" ".join(i["platform"] for i in json.load(sys.stdin)["include"]))')
+          printf 'surum %s\ncommit %s\nplatformlar %s\nsonuc %s\ntarih %s\n' "$V" "$SHA" "$plats" "$RESULT" "$(date -u +%FT%TZ)" > "out/derleme-$V.txt"
+      - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.check.outputs.version }}
           name: ATHENA Launcher ${{ needs.check.outputs.version }}
@@ -217,6 +223,7 @@ jobs:
             out/*.AppImage
             out/*.deb
             out/*.sig
+            out/derleme-*.txt
 
   publish:
     # Siteye koyar: deploy/publish-release.py ayni surumdeki diger platformlarla birlestirir.
@@ -270,3 +277,88 @@ jobs:
           import json,os,sys; d=json.load(sys.stdin); print("latest.json", d["version"], {k: v["file"] for k, v in d["platforms"].items()})'
           curl -fsS "$SITE/download/update.json?t=$RANDOM" | python3 -c '
           import json,sys; d=json.load(sys.stdin); print("update.json", d["version"], sorted(d["platforms"]))'
+
+  mirror:
+    # Tum derlemeler burada dursun: sitedeki guncel PC dosyalari (elle yayinlananlar dahil) v<surum>
+    # Release'ine, Android APK'si android-v<surum> Release'ine eklenir. Dosyalar siteden indirilir ve
+    # sha256'si latest.json / android.json ile karsilastirilir. Android imza anahtari burada yok, gerekmez.
+    needs: [check, publish]
+    if: always() && !cancelled() && needs.check.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: mirror-releases
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Eksik dosyalari Release'lere ekle
+        shell: python3 {0}
+        run: |
+          import hashlib, json, os, subprocess, urllib.request
+          SITE = os.environ["SITE"]
+          REPO = os.environ["GITHUB_REPOSITORY"]
+
+          def get(url):
+              with urllib.request.urlopen(url + ("&" if "?" in url else "?") + "t=1", timeout=60) as r:
+                  return r.read()
+
+          def gh(*a, check=True):
+              return subprocess.run(["gh", *a], capture_output=True, text=True, check=check)
+
+          def assets(tag, title, notes):
+              r = gh("release", "view", tag, "-R", REPO, "--json", "assets", check=False)
+              if r.returncode != 0:
+                  gh("release", "create", tag, "-R", REPO, "--title", title, "--notes", notes)
+                  return set()
+              return {a["name"] for a in json.loads(r.stdout)["assets"]}
+
+          def download(url, name, sha=None):
+              h = hashlib.sha256()
+              with urllib.request.urlopen(url, timeout=600) as r, open(name, "wb") as f:
+                  for chunk in iter(lambda: r.read(1 << 20), b""):
+                      h.update(chunk); f.write(chunk)
+              if sha and h.hexdigest() != sha:
+                  raise SystemExit(f"{name}: sha256 uyusmuyor ({h.hexdigest()} != {sha})")
+
+          def upload(tag, files):
+              if files:
+                  gh("release", "upload", tag, "-R", REPO, *files)
+                  print(tag, "eklendi:", ", ".join(files))
+
+          # PC: sitedeki surumun dosyalari (yalniz o surume ait olanlar)
+          latest = json.loads(get(f"{SITE}/download/latest.json"))
+          update = json.loads(get(f"{SITE}/download/update.json"))
+          v = latest["version"]
+          tag = f"v{v}"
+          have = assets(tag, f"ATHENA Launcher {v}", "Kurulum ve sürüm notları: https://launcher.athenastudios.com.tr")
+          new = []
+          for plat, info in (latest.get("platforms") or {}).items():
+              name = info["file"]
+              if v not in name or name in have:
+                  continue
+              download(info["url"], name, info.get("sha256")); new.append(name)
+          if update.get("version") == v:
+              for key, info in (update.get("platforms") or {}).items():
+                  name = info["url"].rsplit("/", 1)[1]
+                  if v not in name:
+                      continue
+                  if name not in have and name not in new:
+                      download(info["url"], name); new.append(name)
+                  sig = name + ".sig"
+                  if sig not in have and sig not in new:
+                      # .sig dosyasinin icerigi update.json'daki imzanin aynisidir
+                      open(sig, "w").write(info["signature"])
+                      new.append(sig)
+          upload(tag, new)
+
+          # Android: APK siteden (resmi imzali hali)
+          apk = json.loads(get(f"{SITE}/download/android.json"))
+          av = apk["version"]
+          atag = f"android-v{av}"
+          have = assets(atag, f"ATHENA Android {av}", "Android APK (Android 8+). Kurulum: https://launcher.athenastudios.com.tr")
+          if apk["file"] not in have:
+              download(f"{SITE}/download/{apk['file']}", apk["file"], apk.get("sha256"))
+              upload(atag, [apk["file"]])
+          print("Tamam: PC", v, "/ Android", av)
