@@ -1,0 +1,98 @@
+name: Guncelleme testi
+# Launcher'in kendini guncellemesini gercek Windows'ta dener. Gecici anahtar ve yerel sunucu kullanir;
+# yayin anahtari, site ve oyuncular hic etkilenmez, hicbir dosya disari yuklenmez.
+on:
+  push:
+    branches: ["br/project-thread-higxt0"]
+    paths: [".github/workflows/guncelleme-testi.yml"]
+permissions: {}
+jobs:
+  test:
+    if: github.actor == github.repository_owner
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: barkeser2002/athena-launcher
+          ref: main
+          ssh-key: ${{ secrets.SOURCE_SSH_KEY }}
+          path: src
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile
+        working-directory: src
+      - name: Iki deneme surumu derle
+        shell: bash
+        working-directory: src
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/www"
+          pnpm tauri signer generate --ci -p deneme -w "$RUNNER_TEMP/test.key" >/dev/null
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/test.key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=deneme
+          PUB=$(cat "$RUNNER_TEMP/test.key.pub")
+          for v in 9.0.1 9.0.2; do
+            sed -i -E "0,/^version = \"[^\"]+\"/s//version = \"$v\"/" src-tauri/Cargo.toml
+            rm -rf src-tauri/target/release/bundle
+            cat > "$RUNNER_TEMP/c.json" <<J
+          {"version":"$v","bundle":{"createUpdaterArtifacts":true},"plugins":{"updater":{"pubkey":"$PUB","endpoints":["http://127.0.0.1:8765/update.json"],"dangerousInsecureTransportProtocol":true}}}
+          J
+            pnpm tauri build --bundles nsis --config "$RUNNER_TEMP/c.json"
+            cp src-tauri/target/release/bundle/nsis/*-setup.exe "$RUNNER_TEMP/www/$v.exe"
+            cp src-tauri/target/release/bundle/nsis/*-setup.exe.sig "$RUNNER_TEMP/www/$v.sig"
+          done
+          ls -la "$RUNNER_TEMP/www"
+      - name: Guncellemeyi dene
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $www = "$env:RUNNER_TEMP\www"; $fail = @()
+          function Manifest($v) {
+            $sig = (Get-Content "$www\$v.sig" -Raw).Trim()
+            @{ version = $v; notes = "deneme"; pub_date = "2026-01-01T00:00:00Z"; platforms = @{ "windows-x86_64" = @{ signature = $sig; url = "http://127.0.0.1:8765/$v.exe" } } } |
+              ConvertTo-Json -Depth 5 | Set-Content "$www\update.json" -Encoding utf8NoBOM
+          }
+          function App { Get-Process | Where-Object { $_.Path -and $_.Path -like "$env:LOCALAPPDATA\ATHENA Launcher\*" } }
+          function Installed { $e = Get-ChildItem "$env:LOCALAPPDATA\ATHENA Launcher\*.exe" -ErrorAction SilentlyContinue | Where-Object Name -ne "uninstall.exe" | Select-Object -First 1; if ($e) { $e.VersionInfo.ProductVersion } }
+          function Fresh { App | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 3; Start-Process "$www\9.0.1.exe" -ArgumentList "/S" -Wait; "kurulu: $(Installed)" }
+          function Launch { $script:exe = (Get-ChildItem "$env:LOCALAPPDATA\ATHENA Launcher\*.exe" | Where-Object Name -ne "uninstall.exe" | Select-Object -First 1).FullName; Start-Process $script:exe }
+          function WaitFor($min, $name) {
+            $t = Get-Date; $seen = $null
+            while (((Get-Date) - $t).TotalMinutes -lt $min) {
+              $i = Installed; $p = @(App).Count
+              $s = "$i / surec $p"; if ($s -ne $seen) { "{0:mm\:ss} {1}" -f ((Get-Date) - $t), $s | Out-Host; $seen = $s }
+              if ($i -like "9.0.2*" -and $p -gt 0) { "$name TAMAM" | Out-Host; Start-Sleep 20; if (@(App).Count -gt 0) { return $true }; "yeni surum acilip kapandi" | Out-Host; return $false }
+              Start-Sleep 2
+            }
+            return $false
+          }
+          $srv = Start-Process python -ArgumentList "-m","http.server","8765","--bind","127.0.0.1","--directory","`"$www`"" -PassThru -RedirectStandardError "$env:RUNNER_TEMP\http.log" -WindowStyle Hidden
+          Start-Sleep 2
+          "== 1: acilista yeni surum var"
+          Manifest "9.0.2"; Fresh; Launch
+          if (-not (WaitFor 5 "acilista guncelleme")) { $fail += "acilista guncelleme" }
+          Get-Content "$env:RUNNER_TEMP\http.log" -Tail 8
+          "== 2: launcher acikken yeni surum cikti (geri sayimli)"
+          Manifest "9.0.1"; Fresh; Launch
+          Start-Sleep 60
+          if ((Installed) -notlike "9.0.1*" -or @(App).Count -eq 0) { $fail += "guncel surum acik kalmadi" }
+          Manifest "9.0.2"
+          if (-not (WaitFor 14 "acikken guncelleme")) { $fail += "acikken guncelleme" }
+          Get-Content "$env:RUNNER_TEMP\http.log" -Tail 8
+          "== 3: imzasi bozuk paket kurulmamali"
+          Manifest "9.0.2"; $j = Get-Content "$www\update.json" -Raw | ConvertFrom-Json; $j.platforms.'windows-x86_64'.signature = (Get-Content "$www\9.0.1.sig" -Raw).Trim(); $j | ConvertTo-Json -Depth 5 | Set-Content "$www\update.json" -Encoding utf8NoBOM
+          Fresh; Launch; Start-Sleep 60
+          "kurulu: $(Installed), surec: $(@(App).Count)"
+          if ((Installed) -notlike "9.0.1*") { $fail += "bozuk imza kuruldu" }
+          if (@(App).Count -eq 0) { $fail += "bozuk imzada launcher kapandi" }
+          App | Stop-Process -Force -ErrorAction SilentlyContinue; Stop-Process $srv -Force
+          if ($fail) { throw ($fail -join ", ") }
+          "HEPSI TAMAM"
