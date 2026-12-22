@@ -50,6 +50,7 @@ jobs:
     # Zamanlanmis calisma repo sahibi adina; elle tetiklemeyi de sahibe kilitle
     if: github.event_name == 'schedule' || github.actor == github.repository_owner
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -93,7 +94,7 @@ jobs:
             { echo "sha=$sha"; echo "version=$v"; echo "build=false"; echo 'matrix={"include":[]}'; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          curl -fsS "$SITE/download/latest.json?t=$RANDOM" -o site.json || echo '{}' > site.json
+          curl -fsS --retry 3 --retry-all-errors --max-time 30 "$SITE/download/latest.json?t=$RANDOM" -o site.json || echo '{}' > site.json
           want=$(V="$v" WANT="$WANT" python3 - <<'EOF'
           import json, os
           v, want = os.environ["V"], os.environ["WANT"].split()
@@ -132,6 +133,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.check.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -200,6 +202,7 @@ jobs:
     needs: [check, build]
     if: always() && needs.check.outputs.build == 'true' && !cancelled()
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -238,6 +241,7 @@ jobs:
     needs: [check, build]
     if: always() && needs.check.outputs.build == 'true' && !cancelled() && (github.event_name == 'schedule' || inputs.publish)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     concurrency:
@@ -270,20 +274,53 @@ jobs:
           if [ -z "$(ls out 2>/dev/null)" ]; then echo "yayinlanacak dosya yok" >&2; exit 1; fi
           if [ -z "$DEPLOY_SSH_KEY" ]; then echo "DEPLOY_* secret'lari yok, siteye konmadi" >&2; exit 1; fi
           install -d -m 700 ~/.ssh
+          trap 'rm -f ~/.ssh/deploy_key' EXIT
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          ssh -i ~/.ssh/deploy_key "$TARGET" "rm -rf /tmp/athena-release && mkdir -p /tmp/athena-release"
-          scp -i ~/.ssh/deploy_key out/* "$TARGET:/tmp/athena-release/"
-          ssh -i ~/.ssh/deploy_key "$TARGET" "python3 - '$VERSION'" < src/deploy/publish-release.py
-          rm -f ~/.ssh/deploy_key
+          # Surum otomatik olarak bir kez denendigi icin kisa sureli baglanti kopmasi yayini yarim birakmasin
+          opts=(-i ~/.ssh/deploy_key -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+          upload() {
+            ssh "${opts[@]}" "$TARGET" "rm -rf /tmp/athena-release && mkdir -p /tmp/athena-release" &&
+              scp "${opts[@]}" out/* "$TARGET:/tmp/athena-release/"
+          }
+          ok=""
+          for i in 1 2 3; do
+            if upload; then ok=1; break; fi
+            echo "yukleme denemesi $i basarisiz" >&2
+            [ "$i" = 3 ] || sleep $((i * 15))
+          done
+          [ -n "$ok" ] || { echo "sunucuya yuklenemedi" >&2; exit 1; }
+          ssh "${opts[@]}" "$TARGET" "python3 - '$VERSION'" < src/deploy/publish-release.py
       - name: Dogrula
         env:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          curl -fsS "$SITE/download/latest.json?t=$RANDOM" | python3 -c '
-          import json,os,sys; d=json.load(sys.stdin); print("latest.json", d["version"], {k: v["file"] for k, v in d["platforms"].items()})'
-          curl -fsS "$SITE/download/update.json?t=$RANDOM" | python3 -c '
-          import json,sys; d=json.load(sys.stdin); print("update.json", d["version"], sorted(d["platforms"]))'
+          python3 - <<'EOF'
+          # Bildirimler bu surumu (ya da daha yenisini) gostermeli, gosterdikleri dosyalar gercekten inmeli
+          import json, os, random, sys, urllib.request
+          site, want = os.environ["SITE"], os.environ["VERSION"]
+          key = lambda s: tuple(int(x) if x.isdigit() else 0 for x in str(s or "0").split("."))
+          bad = []
+          def size(url):
+              req = urllib.request.Request(url, method="HEAD")
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  return int(r.headers.get("Content-Length") or 0)
+          for name in ("latest.json", "update.json"):
+              with urllib.request.urlopen(f"{site}/download/{name}?t={random.random()}", timeout=60) as r:
+                  d = json.load(r)
+              print(name, d["version"], {k: v["url"].rsplit("/", 1)[1] for k, v in d["platforms"].items()})
+              if key(d["version"]) < key(want):
+                  bad.append(f"{name} {d['version']} gosteriyor, beklenen {want}")
+              for k, v in d["platforms"].items():
+                  try:
+                      n = size(v["url"])
+                  except Exception as e:
+                      bad.append(f"{name} {k}: {v['url']} inmiyor ({e})"); continue
+                  if not n or (v.get("size") and n != v["size"]):
+                      bad.append(f"{name} {k}: boyut {n}, beklenen {v.get('size')}")
+          if bad:
+              sys.exit("\n".join(bad))
+          EOF
 
   mirror:
     # Tum derlemeler burada dursun: sitedeki guncel PC dosyalari (elle yayinlananlar dahil) v<surum>
@@ -292,6 +329,7 @@ jobs:
     needs: [check, publish]
     if: always() && !cancelled() && needs.check.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write
     concurrency:
