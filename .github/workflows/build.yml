@@ -199,8 +199,9 @@ jobs:
           retention-days: 3
 
   release:
+    # Deneme derlemesi (publish kapali) ayni numarali yayinlanmis surumun dosyalarini ezmesin
     needs: [check, build]
-    if: always() && needs.check.outputs.build == 'true' && !cancelled()
+    if: always() && needs.check.outputs.build == 'true' && !cancelled() && (github.event_name == 'schedule' || inputs.publish)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
