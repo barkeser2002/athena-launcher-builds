@@ -26,7 +26,7 @@ env:
     --enable-muxer=rawvideo,pcm_s16le,null
     --enable-encoder=rawvideo,pcm_s16le,wrapped_avframe
     --enable-protocol=pipe,tcp,tls,http,https,httpproxy,crypto,data,rtmp,rtmps,rtmpt
-    --enable-filter=scale,fps,format,aformat,aresample,null,anull,setpts,asetpts,volume,trim,atrim,setsar
+    --enable-filter=scale,pad,fps,format,aformat,aresample,null,anull,setpts,asetpts,volume,trim,atrim,setsar
     --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,extract_extradata,null
 
 jobs:
@@ -101,7 +101,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -yq nasm
           export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
           TC="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"; export PATH="$TC:$PATH"
-          (cd "openssl-$OPENSSL" && ./Configure ${{ matrix.ssl }} -D__ANDROID_API__=26 no-shared no-tests no-apps no-engine --prefix="$PWD/../ssl" --libdir=lib >/dev/null && make -j"$(nproc)" >/dev/null && make install_sw >/dev/null)
+          (cd "openssl-$OPENSSL" && ./Configure ${{ matrix.ssl }} -D__ANDROID_API__=26 no-shared no-tests no-engine --prefix="$PWD/../ssl" --libdir=lib >/dev/null && make -j"$(nproc)" build_libs >/dev/null && make install_dev >/dev/null)
           cd "ffmpeg-$FFMPEG"
           ./configure $COMMON --target-os=android --arch=${{ matrix.arch }} --enable-cross-compile \
             --cc="$TC/${{ matrix.cc }}-clang" --cxx="$TC/${{ matrix.cc }}-clang++" --ar="$TC/llvm-ar" --ranlib="$TC/llvm-ranlib" --nm="$TC/llvm-nm" --strip="$TC/llvm-strip" \
@@ -114,8 +114,22 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: "${{ matrix.name }}", path: out/, if-no-files-found: error }
 
+  # YouTube'un oynatıcı bulmacasını yt-dlp'ye çözdüren küçük JavaScript motoru (MIT), resmi sürümden aynen alınır.
+  quickjs:
+    runs-on: ubuntu-latest
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -eu
+          mkdir out && cd out
+          tag="$(gh api repos/quickjs-ng/quickjs/releases/latest --jq .tag_name)"; echo "quickjs-ng $tag"
+          gh release download "$tag" -R quickjs-ng/quickjs -p qjs-windows-x86_64.exe -p qjs-linux-x86_64 -p qjs-darwin
+          ls -l; chmod +x qjs-linux-x86_64; ./qjs-linux-x86_64 -e 'print(1+1)'
+      - uses: actions/upload-artifact@v4
+        with: { name: quickjs, path: out/, if-no-files-found: error }
+
   release:
-    needs: build
+    needs: [build, quickjs]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions: { contents: write }
