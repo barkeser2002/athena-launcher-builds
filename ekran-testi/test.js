@@ -1,5 +1,6 @@
 const { chromium } = require('playwright-core'), { WebSocketServer } = require('ws'), fs = require('fs'), http = require('http');
 const { spawn, execFileSync, spawnSync } = require('child_process');
+const click = (x, y) => spawnSync('python', ['-c', `import ctypes as c,time;u=c.windll.user32;u.SetCursorPos(${x},${y});time.sleep(.2);u.mouse_event(2,0,0,0,0);u.mouse_event(4,0,0,0,0)`]);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 fs.mkdirSync('out', { recursive: true });
 http.createServer((q, r) => { r.setHeader('content-type', q.url === '/page.js' ? 'text/javascript' : 'text/html; charset=utf-8');
@@ -15,8 +16,9 @@ async function open(auto) {
 }
 const run = async (g, q, sound, sec) => { name = q + (sound ? '-ses' : ''); bytes = 0; mimes = []; 
   const cdp = await g.context().newCDPSession(g);
-  const r = await cdp.send('Runtime.evaluate', { expression: `go('${q}',${sound}).then(JSON.stringify,e=>'HATA '+e.name+': '+e.message)`, awaitPromise: true, userGesture: true });
-  await wait(sec * 1000);
+  const pending = cdp.send('Runtime.evaluate', { expression: `go('${q}',${sound}).then(JSON.stringify,e=>'HATA '+e.name+': '+e.message)`, awaitPromise: true, userGesture: true });
+  await wait(2500); click(578, 126); await wait(1200); shot(name + '-1'); click(290, 224); await wait(700); if (sound) click(674, 448); await wait(700); shot(name + '-2'); click(633, 537);
+  const r = await pending; await wait(sec * 1000);
   console.log(name, r.result.value, '| mime', mimes, '| kbit', Math.round(bytes * 8 / sec / 1000), '|', JSON.stringify(await g.evaluate(() => [window.info, window.log]))); 
   await g.evaluate(() => window.sender?.stop()); await wait(500); };
 (async () => {
@@ -24,12 +26,8 @@ const run = async (g, q, sound, sec) => { name = q + (sound ? '-ses' : ''); byte
   try {
     let { p, b, g } = await open(true);
     console.log(await g.evaluate(() => navigator.userAgent + ' canShare=' + canShare()));
-    for (const [q, s] of [['normal', false], ['normal', true], ['high', true]]) await Promise.race([run(g, q, s, 8), wait(25000).then(() => console.log(q, s, 'ZAMAN ASIMI'))]);
+    for (const [q, s] of [['normal', false], ['normal', true], ['high', true]]) await Promise.race([run(g, q, s, 8), wait(40000).then(() => console.log(q, s, 'ZAMAN ASIMI'))]);
     shot('calisirken'); execFileSync('taskkill', ['/pid', String(p.pid), '/t', '/f']); await wait(2500);
-    ({ p, b, g } = await open(false));
-    const cdp = await g.context().newCDPSession(g);
-    void cdp.send('Runtime.evaluate', { expression: `go('normal',true).catch(()=>{})`, userGesture: true }).catch(() => {});
-    await wait(5000); shot('secici'); spawnSync('taskkill', ['/pid', String(p.pid), '/t', '/f']);
   } catch (e) { console.log(e); code = 1; shot('hata'); }
   tone.kill(); process.exit(code);
 })();
