@@ -1,0 +1,148 @@
+name: Video araçları (ffmpeg)
+
+# Mappet'in video ekranları için küçük bir ffmpeg derler: yalnız çözücüler ve http/https/rtmp
+# protokolleri (dosya protokolü bilerek yok). Kaynak kod değiştirilmeden, LGPL ayarıyla derlenir.
+# main'de elle çalıştırılınca "video-tools-<sürüm>" adıyla ön sürüm olarak yayınlanır;
+# launcher sürümlerine ve "latest" etiketine dokunmaz.
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/video-tools.yml"]
+
+permissions: {}
+
+env:
+  FFMPEG: "7.1.1"
+  OPENSSL: "3.0.15"
+  REVISION: "1"
+  COMMON: >-
+    --disable-everything --disable-doc --disable-debug --disable-ffplay --disable-ffprobe
+    --disable-avdevice --disable-postproc --disable-autodetect --enable-static --disable-shared
+    --enable-network --enable-swscale --enable-swresample --enable-avfilter
+    --enable-decoder=h264,hevc,vp8,vp9,mpeg4,mpeg2video,mjpeg,aac,aac_latm,mp3,mp3float,opus,vorbis,flac,ac3,eac3,pcm_s16le,pcm_s16be,pcm_s24le,pcm_f32le,pcm_u8
+    --enable-parser=h264,hevc,vp8,vp9,mpeg4video,mpegvideo,mjpeg,aac,aac_latm,mpegaudio,opus,vorbis,flac,ac3
+    --enable-demuxer=mov,matroska,hls,mpegts,flv,live_flv,mp3,aac,ogg,wav,flac,avi
+    --enable-muxer=rawvideo,pcm_s16le,null
+    --enable-encoder=rawvideo,pcm_s16le,wrapped_avframe
+    --enable-protocol=pipe,tcp,tls,http,https,httpproxy,crypto,data,rtmp,rtmps,rtmpt
+    --enable-filter=scale,pad,fps,format,aformat,aresample,null,anull,setpts,asetpts,volume,trim,atrim,setsar
+    --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,extract_extradata,null
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, os: ubuntu-latest }
+          - { name: linux-x64, os: ubuntu-latest }
+          - { name: macos-universal, os: macos-latest }
+          - { name: android-arm64-v8a, os: ubuntu-latest, abi: arm64-v8a, arch: aarch64, cc: aarch64-linux-android26, ssl: android-arm64 }
+          - { name: android-armeabi-v7a, os: ubuntu-latest, abi: armeabi-v7a, arch: arm, cc: armv7a-linux-androideabi26, ssl: android-arm }
+          - { name: android-x86_64, os: ubuntu-latest, abi: x86_64, arch: x86_64, cc: x86_64-linux-android26, ssl: android-x86_64 }
+    steps:
+      - name: Kaynaklar
+        run: |
+          set -eu
+          curl -fsSL --retry 5 --retry-all-errors "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" | tar xJ
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL/openssl-$OPENSSL.tar.gz" | tar xz
+          mkdir -p out
+
+      - name: Windows
+        if: matrix.name == 'windows-x64'
+        run: |
+          set -eu
+          sudo apt-get update -q && sudo apt-get install -yq gcc-mingw-w64-x86-64 nasm
+          cd "ffmpeg-$FFMPEG"
+          ./configure $COMMON --arch=x86_64 --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32- \
+            --enable-schannel --enable-w32threads --enable-d3d11va --enable-dxva2 \
+            --enable-hwaccel=h264_d3d11va,h264_d3d11va2,h264_dxva2,hevc_d3d11va,hevc_d3d11va2,hevc_dxva2,vp9_d3d11va,vp9_d3d11va2,vp9_dxva2 \
+            --extra-ldflags="-static" || { tail -40 ffbuild/config.log; exit 1; }
+          make -j"$(nproc)" ffmpeg.exe
+          cp ffmpeg.exe ../out/ffmpeg-windows-x64.exe
+          x86_64-w64-mingw32-objdump -p ffmpeg.exe | grep "DLL Name"
+
+      - name: Linux
+        if: matrix.name == 'linux-x64'
+        run: |
+          set -eu
+          sudo apt-get update -q && sudo apt-get install -yq musl-tools nasm
+          docker run --rm -v "$PWD:/w" -w "/w/ffmpeg-$FFMPEG" -e COMMON alpine:3.20 sh -euc '
+            apk add -q build-base nasm openssl-dev openssl-libs-static linux-headers bash pkgconf
+            ./configure $COMMON --enable-openssl --enable-version3 --enable-pthreads --pkg-config-flags=--static --extra-ldflags="-static" || { tail -40 ffbuild/config.log; exit 1; }
+            make -j"$(nproc)" ffmpeg
+            cp ffmpeg ../out/ffmpeg-linux-x64'
+          ./out/ffmpeg-linux-x64 -hide_banner -protocols
+
+      - name: macOS
+        if: matrix.name == 'macos-universal'
+        run: |
+          set -eu
+          brew install nasm
+          for a in arm64 x86_64; do
+            cp -R "ffmpeg-$FFMPEG" "b-$a"; cd "b-$a"
+            ./configure $COMMON --arch=$a --target-os=darwin --enable-cross-compile --cc="clang -arch $a" \
+              --enable-securetransport --enable-pthreads --enable-videotoolbox \
+              --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,vp9_videotoolbox \
+              --extra-cflags="-mmacosx-version-min=11.0" --extra-ldflags="-mmacosx-version-min=11.0" || { tail -40 ffbuild/config.log; exit 1; }
+            make -j"$(sysctl -n hw.ncpu)" ffmpeg; cd ..
+          done
+          lipo -create b-arm64/ffmpeg b-x86_64/ffmpeg -output out/ffmpeg-macos
+          codesign --force -s - out/ffmpeg-macos
+          otool -L out/ffmpeg-macos; ./out/ffmpeg-macos -hide_banner -hwaccels
+
+      - name: Android
+        if: matrix.abi != ''
+        run: |
+          set -eu
+          sudo apt-get update -q && sudo apt-get install -yq nasm
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
+          TC="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"; export PATH="$TC:$PATH"
+          (cd "openssl-$OPENSSL" && ./Configure ${{ matrix.ssl }} -D__ANDROID_API__=26 no-shared no-tests no-engine --prefix="$PWD/../ssl" --libdir=lib >/dev/null && make -j"$(nproc)" build_libs >/dev/null && make install_dev >/dev/null)
+          cd "ffmpeg-$FFMPEG"
+          ./configure $COMMON --target-os=android --arch=${{ matrix.arch }} --enable-cross-compile \
+            --cc="$TC/${{ matrix.cc }}-clang" --cxx="$TC/${{ matrix.cc }}-clang++" --ar="$TC/llvm-ar" --ranlib="$TC/llvm-ranlib" --nm="$TC/llvm-nm" --strip="$TC/llvm-strip" \
+            --enable-openssl --enable-version3 --enable-pic --enable-pthreads --pkg-config=false \
+            --extra-cflags="-I$PWD/../ssl/include" --extra-ldflags="-L$PWD/../ssl/lib -pie -Wl,-z,max-page-size=16384" --extra-libs="-lssl -lcrypto -lm" || { tail -40 ffbuild/config.log; exit 1; }
+          make -j"$(nproc)" ffmpeg
+          cp ffmpeg ../out/libathenaffmpeg-${{ matrix.abi }}.so
+
+      - run: ls -l out
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: out/, if-no-files-found: error }
+
+  # YouTube'un oynatıcı bulmacasını yt-dlp'ye çözdüren küçük JavaScript motoru (MIT), resmi sürümden aynen alınır.
+  quickjs:
+    runs-on: ubuntu-latest
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -eu
+          mkdir out && cd out
+          tag="$(gh api repos/quickjs-ng/quickjs/releases/latest --jq .tag_name)"; echo "quickjs-ng $tag"
+          gh release download "$tag" -R quickjs-ng/quickjs -p qjs-windows-x86_64.exe -p qjs-linux-x86_64 -p qjs-darwin
+          ls -l; chmod +x qjs-linux-x86_64; ./qjs-linux-x86_64 -e 'print(1+1)'
+      - uses: actions/upload-artifact@v4
+        with: { name: quickjs, path: out/, if-no-files-found: error }
+
+  release:
+    needs: [build, quickjs]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Yayınla
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -eu
+          cd out && sha256sum * | tee SHA256SUMS
+          cat > /tmp/not.md <<EOF
+          Mappet video ekranlarının kullandığı küçük ffmpeg $FFMPEG derlemesi (yalnız çözücüler).
+          LGPL. Kaynak: https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz (değiştirilmedi), derleme ayarları .github/workflows/video-tools.yml içinde.
+          EOF
+          gh release create "video-tools-$FFMPEG-$REVISION" -R "$GITHUB_REPOSITORY" --prerelease --latest=false --title "Video araçları $FFMPEG-$REVISION" --notes-file /tmp/not.md *
