@@ -1,0 +1,43 @@
+name: Ekran paylasimi denemesi
+# Yalniz deneme dali: Windows WebView2'de gercek ekran yakalama + kodlama + izleme. Yayin yapmaz.
+on:
+  push:
+    branches: ["br/project-thread-kcxzrf"]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: barkeser2002/athena-launcher
+          ref: br/project-thread-kcxzrf
+          ssh-key: ${{ secrets.SOURCE_SSH_KEY }}
+          path: src
+          persist-credentials: false
+          sparse-checkout: src
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: LABSN/sound-ci-helpers@v1
+        continue-on-error: true
+      - name: Hazirla
+        shell: bash
+        working-directory: ekran-testi
+        run: |
+          npm init -y >/dev/null
+          npm i --silent esbuild ws playwright-core
+          pip install -q pywebview
+          npx esbuild page.ts --bundle --format=iife --outfile=page.js --log-level=error
+      - name: Dene
+        shell: bash
+        working-directory: ekran-testi
+        run: node test.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ekran
+          path: ekran-testi/out
+          retention-days: 3
