@@ -60,7 +60,7 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
     steps:
       - name: Surum dosyasini cek (private repo)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: barkeser2002/athena-launcher
           ref: ${{ inputs.ref || 'main' }}
@@ -138,7 +138,7 @@ jobs:
       contents: read
     steps:
       - name: Kaynak kodu cek (private repo)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: barkeser2002/athena-launcher
           ref: ${{ needs.check.outputs.sha }}
@@ -150,14 +150,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev libasound2-dev build-essential file
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 9
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.platform == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - run: pnpm install --frozen-lockfile
         working-directory: src
@@ -192,7 +193,7 @@ jobs:
           esac
           ls -la out
       # Yalniz kurulum dosyalari yuklenir; src/ klasoru hicbir yere gitmez
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-${{ matrix.platform }}
           path: out/
@@ -207,7 +208,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: release-*
           merge-multiple: true
@@ -222,7 +223,7 @@ jobs:
           mkdir -p out
           plats=$(echo "$MATRIX" | python3 -c 'import json,sys;print(" ".join(i["platform"] for i in json.load(sys.stdin)["include"]))')
           printf 'surum %s\ncommit %s\nplatformlar %s\nsonuc %s\ntarih %s\n' "$V" "$SHA" "$plats" "$RESULT" "$(date -u +%FT%TZ)" > "out/derleme-$V.txt"
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ needs.check.outputs.version }}
           name: ATHENA Launcher ${{ needs.check.outputs.version }}
@@ -250,7 +251,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Yayin betigini cek
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: barkeser2002/athena-launcher
           ref: ${{ needs.check.outputs.sha }}
@@ -259,7 +260,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: deploy/publish-release.py
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: release-*
           merge-multiple: true
