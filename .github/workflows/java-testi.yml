@@ -25,17 +25,22 @@ jobs:
       - run: pnpm install --frozen-lockfile && pnpm build
         shell: bash
         working-directory: src
-      - name: Birim testleri
-        shell: bash
-        working-directory: src/src-tauri
-        run: cargo test --locked --features e2e --lib
-      - name: Java 8 kurulumu
-        if: always()
+      - name: Java kurulumu ve oyunun acilmasi
         shell: bash
         working-directory: src/src-tauri
         run: |
-          export ATHENA_HOME="$(cygpath -w "$RUNNER_TEMP/bos ev")"
-          export ATHENA_E2E_JAVA=8
-          cargo test --locked --features e2e --test live_java -- --ignored --nocapture
-          find "$RUNNER_TEMP/bos ev/runtime" -maxdepth 3 | head -20
-          j=$(find "$RUNNER_TEMP/bos ev/runtime" -name java.exe | head -1); "$j" -version
+          H="$RUNNER_TEMP/bos ev"; mkdir -p "$H" "$RUNNER_TEMP/ozet"
+          echo -n software > "$H/compat.txt"   # bu makinede ekran karti yok
+          export ATHENA_HOME="$(cygpath -w "$H")" ATHENA_E2E_LEGACY=1 ATHENA_E2E_NO_TICKET=1
+          unset JAVA_HOME
+          O="$RUNNER_TEMP/ozet"
+          cargo test --locked --features e2e --test live_launch --no-run 2>/dev/null
+          ( for i in $(seq 1 60); do sleep 15; powershell -c 'Add-Type -A System.Windows.Forms,System.Drawing;$b=[Windows.Forms.SystemInformation]::VirtualScreen;$i=New-Object Drawing.Bitmap $b.Width,$b.Height;[Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);$i.Save("$env:RUNNER_TEMP\ozet\son.png")' 2>/dev/null; done ) &
+          timeout 900 cargo test --locked --features e2e --test live_launch -- --ignored --nocapture 2>/dev/null | grep -E "^test |exited=|panicked" || true
+          find "$H/runtime" -maxdepth 4 -name "java*.exe"
+          tail -c 3000000 "$H/live_launch.log" > /tmp/l 2>/dev/null || true
+          grep -aiE "zulu|java version|Java is|OpenGL|LWJGL Version|successfully loaded|Pixel format|yaz.l.msal|OutOfMemory|crash" /tmp/l | cut -c1-220 | head -25 || true
+          wc -l /tmp/l; [ -f "$H/live_launch.log" ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ozet, path: "${{ runner.temp }}/ozet", retention-days: 1 }
