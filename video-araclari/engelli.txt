@@ -1,0 +1,3 @@
+# Oyunculara gitmeyecek sürümler, satır başına "araç sürüm". Örnek:
+#   yt-dlp 2026.12.12
+# Buraya yazılıp main'e girince liste yeniden kurulur ve oyuncular en geç 12 saat içinde bir önceki sürüme döner.
