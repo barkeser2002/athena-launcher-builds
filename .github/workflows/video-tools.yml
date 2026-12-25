@@ -1,27 +1,35 @@
-name: Video araçları (ffmpeg)
+name: Video araçları (ffmpeg, yt-dlp)
 
 # Mappet'in video ekranları için küçük bir ffmpeg derler: yalnız çözücüler ve http/https/rtmp
 # protokolleri (dosya protokolü bilerek yok). Kaynak kod değiştirilmeden, LGPL ayarıyla derlenir.
-# main'de elle çalıştırılınca "video-tools-<sürüm>" adıyla ön sürüm olarak yayınlanır;
-# launcher sürümlerine ve "latest" etiketine dokunmaz.
+#
+# Altı saatte bir bakar. ffmpeg'in en az 7 günlük yeni bir sürümü varsa kaynağın GPG imzasını doğrular,
+# derler, üç sistemde oynatma denemesi yapar ve "video-tools-<sürüm>" ön sürümü olarak yayınlar.
+# Sonra oyuncuların indirdiği listeyi kurar ("video-tools" sürümü, video-araclari/liste.py).
+# Launcher sürümlerine ve "latest" etiketine dokunmaz. Bir sürümü geri almak: video-araclari/engelli.txt.
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "23 */6 * * *"
   push:
-    paths: [".github/workflows/video-tools.yml"]
+    paths: [".github/workflows/video-tools.yml", "video-araclari/**"]
 
 permissions: {}
 
+concurrency:
+  group: video-tools-${{ github.ref }}
+
 env:
-  FFMPEG: "7.1.1"
+  # Yalnız Android derlemesi bunu kullanır, elle yükseltilir.
   OPENSSL: "3.0.15"
-  # Sürüm değişince bunlar da değişir (ffmpeg özeti resmî GPG imzasıyla doğrulandı).
-  FFMPEG_SHA256: 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
   OPENSSL_SHA256: 23c666d0edf20f14249b3d8f0368acaee9ab585b09e1de82107c66e1f3ec9533
-  REVISION: "1"
+  FFMPEG_IMZA: FCF986EA15E6E293A5644F10B4322F04D67658D8
+  # Derleme ayarı değişince artar
+  REVISION: "2"
   COMMON: >-
     --disable-everything --disable-doc --disable-debug --disable-ffplay --disable-ffprobe
-    --disable-avdevice --disable-postproc --disable-autodetect --enable-static --disable-shared
+    --disable-avdevice --disable-autodetect --enable-static --disable-shared
     --enable-network --enable-swscale --enable-swresample --enable-avfilter
     --enable-decoder=h264,hevc,vp8,vp9,mpeg4,mpeg2video,mjpeg,aac,aac_latm,mp3,mp3float,opus,vorbis,flac,ac3,eac3,pcm_s16le,pcm_s16be,pcm_s24le,pcm_f32le,pcm_u8
     --enable-parser=h264,hevc,vp8,vp9,mpeg4video,mpegvideo,mjpeg,aac,aac_latm,mpegaudio,opus,vorbis,flac,ac3
@@ -33,7 +41,50 @@ env:
     --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split,extract_extradata,null
 
 jobs:
+  surum:
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    outputs:
+      ffmpeg: ${{ steps.bak.outputs.ffmpeg }}
+      yeni: ${{ steps.bak.outputs.yeni }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - id: bak
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -eu
+          for v in $(curl -fsSL --retry 5 --retry-all-errors https://ffmpeg.org/releases/ | grep -oP 'ffmpeg-\K[0-9]+(\.[0-9]+)+(?=\.tar\.xz")' | sort -uVr); do
+            if grep -qx "ffmpeg $v-$REVISION" video-araclari/engelli.txt; then continue; fi
+            t="$(curl -fsSIL --retry 5 --retry-all-errors "https://ffmpeg.org/releases/ffmpeg-$v.tar.xz" | tr -d '\r' | sed -n 's/^[Ll]ast-[Mm]odified: //p' | tail -1)"
+            if [ -n "$t" ] && [ $(( $(date +%s) - $(date -d "$t" +%s) )) -ge 604800 ]; then break; fi
+          done
+          if gh release view "video-tools-$v-$REVISION" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then yeni=false; else yeni=true; fi
+          echo "ffmpeg $v, derlenecek: $yeni"
+          printf 'ffmpeg=%s\nyeni=%s\n' "$v" "$yeni" >> "$GITHUB_OUTPUT"
+
+  # Denemede oynatılacak küçük örnekler
+  ornek:
+    needs: surum
+    if: needs.surum.outputs.yeni == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          set -eu
+          sudo apt-get update -q && sudo apt-get install -yq ffmpeg
+          mkdir ornek && cd ornek
+          k="-v error -f lavfi -i testsrc2=size=640x360:rate=30:duration=4 -f lavfi -i sine=frequency=440:duration=4"
+          ffmpeg $k -c:v libx264 -pix_fmt yuv420p -g 30 -c:a aac -movflags +faststart h264.mp4
+          ffmpeg $k -c:v libvpx-vp9 -deadline realtime -g 30 -c:a libopus vp9.webm
+          ffmpeg $k -c:v libx265 -x265-params log-level=error:keyint=30 -pix_fmt yuv420p -tag:v hvc1 -c:a aac hevc.mp4
+          ffmpeg $k -c:v libx264 -pix_fmt yuv420p -g 30 -c:a aac -f hls -hls_time 1 -hls_list_size 0 hls.m3u8
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: ornek, path: ornek/ }
+
   build:
+    needs: surum
+    if: needs.surum.outputs.yeni == 'true'
+    env: { FFMPEG: "${{ needs.surum.outputs.ffmpeg }}" }
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -47,12 +98,17 @@ jobs:
           - { name: android-armeabi-v7a, os: ubuntu-latest, abi: armeabi-v7a, arch: arm, cc: armv7a-linux-androideabi26, ssl: android-arm }
           - { name: android-x86_64, os: ubuntu-latest, abi: x86_64, arch: x86_64, cc: x86_64-linux-android26, ssl: android-x86_64 }
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
       - name: Kaynaklar
         run: |
           set -eu
+          command -v gpg >/dev/null || brew install gnupg
           curl -fsSL --retry 5 --retry-all-errors "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" -o ffmpeg.tar.xz
+          curl -fsSL --retry 5 --retry-all-errors "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz.asc" -o ffmpeg.tar.xz.asc
+          python3 video-araclari/liste.py imza video-araclari/ffmpeg.asc "$FFMPEG_IMZA" ffmpeg.tar.xz.asc ffmpeg.tar.xz
           curl -fsSL --retry 5 --retry-all-errors "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL/openssl-$OPENSSL.tar.gz" -o openssl.tar.gz
-          printf '%s  %s\n' "$FFMPEG_SHA256" ffmpeg.tar.xz "$OPENSSL_SHA256" openssl.tar.gz | shasum -a 256 -c -
+          printf '%s  %s\n' "$OPENSSL_SHA256" openssl.tar.gz | shasum -a 256 -c -
           tar xJf ffmpeg.tar.xz && tar xzf openssl.tar.gz
           mkdir -p out
 
@@ -75,7 +131,7 @@ jobs:
         run: |
           set -eu
           sudo apt-get update -q && sudo apt-get install -yq musl-tools nasm
-          docker run --rm -v "$PWD:/w" -w "/w/ffmpeg-$FFMPEG" -e COMMON alpine:3.20 sh -euc '
+          docker run --rm -v "$PWD:/w" -w "/w/ffmpeg-$FFMPEG" -e COMMON alpine:3.22 sh -euc '
             apk add -q build-base nasm openssl-dev openssl-libs-static linux-headers bash pkgconf
             ./configure $COMMON --enable-openssl --enable-version3 --enable-pthreads --pkg-config-flags=--static --extra-ldflags="-static" || { tail -40 ffbuild/config.log; exit 1; }
             make -j"$(nproc)" ffmpeg
@@ -119,28 +175,37 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: "${{ matrix.name }}", path: out/, if-no-files-found: error }
 
-  # YouTube'un oynatıcı bulmacasını yt-dlp'ye çözdüren küçük JavaScript motoru (MIT), resmi sürümden aynen alınır.
-  quickjs:
-    runs-on: ubuntu-latest
+  dene:
+    needs: [build, ornek]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, ad: windows-x64, dosya: ffmpeg-windows-x64.exe }
+          - { os: ubuntu-latest, ad: linux-x64, dosya: ffmpeg-linux-x64 }
+          - { os: macos-latest, ad: macos-universal, dosya: ffmpeg-macos }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { shell: bash } }
     steps:
-      - env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          set -eu
-          mkdir out && cd out
-          tag="$(gh api repos/quickjs-ng/quickjs/releases/latest --jq .tag_name)"; echo "quickjs-ng $tag"
-          gh release download "$tag" -R quickjs-ng/quickjs -p qjs-windows-x86_64.exe -p qjs-linux-x86_64 -p qjs-darwin
-          ls -l; chmod +x qjs-linux-x86_64; ./qjs-linux-x86_64 -e 'print(1+1)'
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: quickjs, path: out/, if-no-files-found: error }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: "${{ matrix.ad }}", path: arac }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: ornek, path: ornek }
+      - run: |
+          chmod +x arac/*
+          "$(command -v python3 || command -v python)" video-araclari/dene.py "arac/${{ matrix.dosya }}" ornek
 
   release:
-    needs: [build, quickjs]
+    needs: [surum, build, dene]
     if: github.ref == 'refs/heads/main'
+    env: { FFMPEG: "${{ needs.surum.outputs.ffmpeg }}" }
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { path: out, merge-multiple: true }
+        with: { path: out, merge-multiple: true, pattern: "[wlma]*-*" }
       - name: Yayınla
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
@@ -151,3 +216,25 @@ jobs:
           LGPL. Kaynak: https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz (değiştirilmedi), derleme ayarları .github/workflows/video-tools.yml içinde.
           EOF
           gh release create "video-tools-$FFMPEG-$REVISION" -R "$GITHUB_REPOSITORY" --prerelease --latest=false --title "Video araçları $FFMPEG-$REVISION" --notes-file /tmp/not.md *
+
+  liste:
+    needs: [surum, release]
+    if: always() && needs.surum.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions: { contents: write, actions: write }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - run: python3 video-araclari/liste.py video-tools.properties
+      - name: Yayınla
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -eu
+          gh release view video-tools -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create video-tools -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
+            --title "Video araçları listesi" --notes "Mappet'in kullandığı ffmpeg, yt-dlp ve quickjs sürümleri. Kendiliğinden yenilenir."
+          # Yalnız içerik değişince değil, her seferinde: tarih oyunculardaki listeden yeni kalır
+          gh release upload video-tools video-tools.properties -R "$GITHUB_REPOSITORY" --clobber
+      # GitHub, 60 gün commit gelmeyen repoda zamanlayıcıyı kapatır
+      - if: github.event_name == 'schedule'
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/video-tools.yml/enable"
