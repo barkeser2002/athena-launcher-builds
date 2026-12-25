@@ -1,31 +1,17 @@
-name: macOS denemesi (0.3.5)
-# Yalniz deneme dali: bos ATHENA_HOME ile Java 8 kurulumu. Yayin yapmaz.
+name: Canli denetim
 on:
   push:
     branches: ["br/project-thread-kcxzrf"]
-permissions:
-  contents: read
+permissions: {}
 jobs:
-  mac:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+  bak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: barkeser2002/athena-launcher
-          ref: br/project-thread-kcxzrf
-          ssh-key: ${{ secrets.SOURCE_SSH_KEY }}
-          path: src
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Java 8 kurulumu
-        working-directory: src/src-tauri
-        run: |
-          mkdir -p ../dist && echo '<html></html>' > ../dist/index.html
-          export ATHENA_HOME="$RUNNER_TEMP/bos ev" ATHENA_E2E_JAVA=8
-          cargo test --locked --features e2e --test live_java -- --ignored --nocapture
-          j=$(find "$RUNNER_TEMP/bos ev/runtime" -name java -type f | head -1); echo "$j"; file "$j"; "$j" -version
+      - run: |
+          A=https://auth.athenastudios.com.tr:8443
+          curl -s -w ' %{http_code}\n' $A/v1/screen/deneme
+          curl -s -o /dev/null -w 'canli %{http_code}\n' $A/v1/screen/deneme/live.mp4
+          curl -s -o /dev/null -w 'sayfa js %{http_code}\n' $A/ekran/app.js
+          curl -s -w ' %{http_code}\n' -X POST $A/v1/social/screen/start -H 'content-type: application/json' -d '{"kind":"friends"}'
+          curl -s --http1.1 -o /dev/null -w 'ws %{http_code}\n' -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' $A/v1/social/ws/screen/watch/deneme
