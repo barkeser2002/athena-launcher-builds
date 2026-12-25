@@ -7,11 +7,26 @@ G, Y, KARE = 320, 180, 90
 
 
 class Sessiz(http.server.SimpleHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
     def log_message(self, *_):
         pass
 
+    def do_GET(self):
+        """Oynatma listesi, Twitch'teki gibi uzunluğu bildirilmeden gelir: 9.1 bunu kopma sanıp sonsuza kadar yeniden isteyebiliyor."""
+        if not self.path.endswith('.m3u8'):
+            return super().do_GET()
+        with open(os.path.join(self.directory, os.path.basename(self.path)), 'rb') as dosya:
+            liste = dosya.read()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/vnd.apple.mpegurl')
+        self.send_header('Transfer-Encoding', 'chunked')
+        self.end_headers()
+        self.wfile.write(b'%x\r\n' % len(liste) + liste + b'\r\n0\r\n\r\n')
+
 
 sunucu = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Sessiz, directory=klasor))
+sunucu.handle_error = lambda *_: None  # ffmpeg işi bitince bağlantıyı kapatır
 threading.Thread(target=sunucu.serve_forever, daemon=True).start()
 hata = 0
 for ad in sorted(os.listdir(klasor)):
@@ -22,7 +37,7 @@ for ad in sorted(os.listdir(klasor)):
     izin = ['-protocol_whitelist', 'http,https,httpproxy,tls,tcp,crypto,data,rtmp,rtmps,rtmpt']
     bilgi = subprocess.run([ffmpeg, '-nostdin', '-hide_banner', *izin, '-i', adres], capture_output=True, timeout=120).stderr.decode()
     bas = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'warning', *izin, '-rw_timeout', '15000000',
-           '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4', '-user_agent', 'Mappet', '-headers', 'X-Deneme: 1\r\n', '-ss', '1.000', '-i', adres]
+           '-reconnect', '1', '-reconnect_delay_max', '4', '-user_agent', 'Mappet', '-headers', 'X-Deneme: 1\r\n', '-ss', '1.000', '-i', adres]
     v = subprocess.run([*bas, '-map', '0:v:0', '-vf', f'fps=30.000:start_time=0,scale={G}:{Y}:force_original_aspect_ratio=decrease:flags=bilinear,pad={G}:{Y}:-1:-1,setsar=1',
                         '-pix_fmt', 'bgra', '-f', 'rawvideo', 'pipe:1'], capture_output=True, timeout=120)
     s = subprocess.run([*bas, '-map', '0:a:0', '-af', 'aresample=48000:async=1:first_pts=0', '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1'], capture_output=True, timeout=120)
