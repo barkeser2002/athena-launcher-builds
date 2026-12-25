@@ -32,8 +32,9 @@ for ad in sorted(os.listdir(klasor)):
     print('tamam' if iyi else 'BOZUK', ad, f'{kare:.0f} kare, {sure:.2f} sn ses', v.stderr.decode()[:300], s.stderr.decode()[:300])
     hata |= not iyi
 
-# https: bu dosya video değil, ama ffmpeg'in bunu söyleyebilmesi için şifreli bağlantının kurulması gerekir
+# https: bu dosya video değil, ama ffmpeg'in bunu (ya da sunucunun yanıt kodunu) söyleyebilmesi için şifreli bağlantının kurulması gerekir
 h = subprocess.run([ffmpeg, '-nostdin', '-hide_banner', '-i', 'https://raw.githubusercontent.com/barkeser2002/athena-launcher-builds/main/README.md'], capture_output=True, timeout=60).stderr.decode()
-print('tamam' if 'Invalid data found' in h else 'BOZUK', 'https', h[-300:])
-hata |= 'Invalid data found' not in h
+baglandi = 'Invalid data found' in h or 'Server returned' in h
+print('tamam' if baglandi else 'BOZUK', 'https', h[-300:])
+hata |= not baglandi
 sys.exit(hata)
