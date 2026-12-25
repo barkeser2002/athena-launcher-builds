@@ -1,0 +1,41 @@
+name: Windows denemesi (0.3.5)
+# Yalniz deneme dali: bos ATHENA_HOME ile Java 8 kurulumu ve Windows derlemesi. Yayin yapmaz.
+on:
+  push:
+    branches: ["br/project-thread-kcxzrf"]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: barkeser2002/athena-launcher
+          ref: br/project-thread-kcxzrf
+          ssh-key: ${{ secrets.SOURCE_SSH_KEY }}
+          path: src
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with: { version: 9 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile && pnpm build
+        shell: bash
+        working-directory: src
+      - name: Birim testleri
+        shell: bash
+        working-directory: src/src-tauri
+        run: cargo test --locked --features e2e --lib
+      - name: Java 8 kurulumu
+        if: always()
+        shell: bash
+        working-directory: src/src-tauri
+        run: |
+          export ATHENA_HOME="$(cygpath -w "$RUNNER_TEMP/bos ev")"
+          export ATHENA_E2E_JAVA=8
+          cargo test --locked --features e2e --test live_java -- --ignored --nocapture
+          find "$RUNNER_TEMP/bos ev/runtime" -maxdepth 3 | head -20
+          j=$(find "$RUNNER_TEMP/bos ev/runtime" -name java.exe | head -1); "$j" -version
