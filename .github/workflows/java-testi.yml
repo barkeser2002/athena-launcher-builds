@@ -1,13 +1,17 @@
-name: Windows denemesi (0.3.5)
-# Yalniz deneme dali: bos ATHENA_HOME ile Java 8 kurulumu ve Windows derlemesi. Yayin yapmaz.
+name: macOS denemesi (0.3.5)
+# Yalniz deneme dali: bos ATHENA_HOME ile Java 8 kurulumu. Yayin yapmaz.
 on:
   push:
     branches: ["br/project-thread-kcxzrf"]
 permissions:
   contents: read
 jobs:
-  windows:
-    runs-on: windows-latest
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -17,36 +21,11 @@ jobs:
           ssh-key: ${{ secrets.SOURCE_SSH_KEY }}
           path: src
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
-        with: { version: 9 }
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
       - uses: dtolnay/rust-toolchain@stable
-      - run: pnpm install --frozen-lockfile && pnpm build
-        shell: bash
-        working-directory: src
-      - name: Java kurulumu ve oyunun acilmasi
-        shell: bash
+      - name: Java 8 kurulumu
         working-directory: src/src-tauri
         run: |
-          H="$RUNNER_TEMP/bos ev"; mkdir -p "$H" "$RUNNER_TEMP/ozet"
-          echo -n software > "$H/compat.txt"   # bu makinede ekran karti yok
-          export ATHENA_HOME="$(cygpath -w "$H")" ATHENA_E2E_LEGACY=1 ATHENA_E2E_NO_TICKET=1
-          unset JAVA_HOME
-          O="$RUNNER_TEMP/ozet"
-          cargo test --locked --features e2e --test live_launch --no-run 2>/dev/null
-          ( for i in $(seq 1 60); do sleep 15; powershell -c 'Add-Type -A System.Windows.Forms,System.Drawing;$b=[Windows.Forms.SystemInformation]::VirtualScreen;$i=New-Object Drawing.Bitmap $b.Width,$b.Height;[Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);$i.Save("$env:RUNNER_TEMP\ozet\son.png")' 2>/dev/null; done ) &
-          cargo test --locked --features e2e --test live_launch -- --ignored --nocapture > /tmp/out 2>&1 < /dev/null &
-          for i in $(seq 1 80); do sleep 10; grep -qE "^test result|exited=" /tmp/out && break; done
-          sleep 20
-          tasklist | grep -i java || true
-          taskkill //f //im javaw.exe //im java.exe //im javaw-athena.exe || true
-          grep -E "^test |exited=|panicked|called .Result" -A1 /tmp/out | cut -c1-300 || true
-          ls "$H"
-          find "$H/runtime" -maxdepth 4 -name "java*.exe"
-          tail -c 3000000 "$H/live_launch.log" > /tmp/l 2>/dev/null || true
-          grep -aiE "zulu|java version|Java is|OpenGL|LWJGL Version|successfully loaded|Pixel format|yaz.l.msal|OutOfMemory|crash" /tmp/l | cut -c1-220 | head -25 || true
-          wc -l /tmp/l; [ -f "$H/live_launch.log" ] || { grep -o "\"stage\":\"[^\"]*\"" /tmp/out | uniq | tail -5; tail -n 5 "$H/game/logs/latest.log" | cut -c1-200; exit 1; }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: ozet, path: "${{ runner.temp }}/ozet", retention-days: 1 }
+          mkdir -p ../dist && echo '<html></html>' > ../dist/index.html
+          export ATHENA_HOME="$RUNNER_TEMP/bos ev" ATHENA_E2E_JAVA=8
+          cargo test --locked --features e2e --test live_java -- --ignored --nocapture
+          j=$(find "$RUNNER_TEMP/bos ev/runtime" -name java -type f | head -1); echo "$j"; file "$j"; "$j" -version
